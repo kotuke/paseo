@@ -621,6 +621,7 @@ function SplitNodeView({
               index={index}
               sizes={groupSizes}
               containerSize={groupContainerSize}
+              equalizeOnDoubleClick
               onPreviewResizeSplit={previewResizeSplit}
               onResizeSplit={onResizeSplit}
             />

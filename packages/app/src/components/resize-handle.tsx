@@ -1,8 +1,10 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View, type PointerEvent as RNPointerEvent } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { startResizeHandleDrag, type ResizeHandleDrag } from "@/components/resize-handle-drag";
+import { equalizeResizeHandleSizes } from "@/components/resize-handle-sizes";
+import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import {
   SIDEBAR_RESIZE_ACTIVATION_OFFSET,
@@ -17,6 +19,7 @@ export interface ResizeHandleProps {
   index: number;
   sizes: number[];
   containerSize: number;
+  equalizeOnDoubleClick?: boolean;
   onPreviewResizeSplit: (groupId: string, sizes: number[]) => void;
   onResizeSplit: (groupId: string, sizes: number[]) => void;
 }
@@ -43,11 +46,13 @@ export function ResizeHandle({
   index,
   sizes,
   containerSize,
+  equalizeOnDoubleClick = false,
   onPreviewResizeSplit,
   onResizeSplit,
 }: ResizeHandleProps) {
   const { theme } = useUnistyles();
   const { finePointer } = usePointerCapabilities();
+  const hitAreaRef = useRef<View | null>(null);
   const pointerStatesRef = useRef(new Map<number, PointerState>());
   const touchStateRef = useRef<PointerState | null>(null);
   const cursorBeforeDragRef = useRef<string | null>(null);
@@ -55,6 +60,40 @@ export function ResizeHandle({
   const [active, setActive] = useState(false);
   const [dragging, setDragging] = useState(false);
   const highlighted = active || dragging;
+
+  const equalizeAdjacentPanes = useCallback(() => {
+    if (!equalizeOnDoubleClick) {
+      return;
+    }
+    const nextSizes = equalizeResizeHandleSizes({ sizes, index });
+    if (!nextSizes) {
+      return;
+    }
+    onPreviewResizeSplit(groupId, nextSizes);
+    onResizeSplit(groupId, nextSizes);
+  }, [equalizeOnDoubleClick, groupId, index, onPreviewResizeSplit, onResizeSplit, sizes]);
+
+  useEffect(() => {
+    if (!isWeb || !finePointer || !equalizeOnDoubleClick) {
+      return;
+    }
+    const rawRef: unknown = hitAreaRef.current;
+    if (!(rawRef instanceof HTMLElement)) {
+      return;
+    }
+    const element = rawRef;
+
+    const handleDoubleClick = (event: MouseEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      equalizeAdjacentPanes();
+    };
+
+    element.addEventListener("dblclick", handleDoubleClick);
+    return () => {
+      element.removeEventListener("dblclick", handleDoubleClick);
+    };
+  }, [equalizeAdjacentPanes, equalizeOnDoubleClick, finePointer]);
 
   const handlePointerDown = useCallback(
     (event: RNPointerEvent) => {
@@ -178,14 +217,40 @@ export function ResizeHandle({
         setDragging(false);
       });
 
-    return direction === "horizontal"
-      ? gesture
-          .activeOffsetX([-SIDEBAR_RESIZE_ACTIVATION_OFFSET, SIDEBAR_RESIZE_ACTIVATION_OFFSET])
-          .failOffsetY([-SIDEBAR_RESIZE_FAIL_OFFSET, SIDEBAR_RESIZE_FAIL_OFFSET])
-      : gesture
-          .activeOffsetY([-SIDEBAR_RESIZE_ACTIVATION_OFFSET, SIDEBAR_RESIZE_ACTIVATION_OFFSET])
-          .failOffsetX([-SIDEBAR_RESIZE_FAIL_OFFSET, SIDEBAR_RESIZE_FAIL_OFFSET]);
-  }, [containerSize, direction, groupId, index, onPreviewResizeSplit, onResizeSplit, sizes]);
+    const configuredPan =
+      direction === "horizontal"
+        ? gesture
+            .activeOffsetX([-SIDEBAR_RESIZE_ACTIVATION_OFFSET, SIDEBAR_RESIZE_ACTIVATION_OFFSET])
+            .failOffsetY([-SIDEBAR_RESIZE_FAIL_OFFSET, SIDEBAR_RESIZE_FAIL_OFFSET])
+        : gesture
+            .activeOffsetY([-SIDEBAR_RESIZE_ACTIVATION_OFFSET, SIDEBAR_RESIZE_ACTIVATION_OFFSET])
+            .failOffsetX([-SIDEBAR_RESIZE_FAIL_OFFSET, SIDEBAR_RESIZE_FAIL_OFFSET]);
+
+    if (!equalizeOnDoubleClick) {
+      return configuredPan;
+    }
+
+    const doubleTap = Gesture.Tap()
+      .runOnJS(true)
+      .numberOfTaps(2)
+      .onEnd((_event, success) => {
+        if (success) {
+          equalizeAdjacentPanes();
+        }
+      });
+
+    return Gesture.Exclusive(configuredPan, doubleTap);
+  }, [
+    containerSize,
+    direction,
+    equalizeAdjacentPanes,
+    equalizeOnDoubleClick,
+    groupId,
+    index,
+    onPreviewResizeSplit,
+    onResizeSplit,
+    sizes,
+  ]);
 
   const handlePointerEnter = useCallback(() => {
     hoverTimerRef.current = setTimeout(() => {
@@ -265,6 +330,7 @@ export function ResizeHandle({
       )}
       {finePointer ? (
         <View
+          ref={hitAreaRef}
           role="separator"
           aria-orientation={direction === "horizontal" ? "vertical" : "horizontal"}
           style={hitAreaStyle}
